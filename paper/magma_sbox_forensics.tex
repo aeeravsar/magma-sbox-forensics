@@ -1,0 +1,446 @@
+\documentclass[10pt,letterpaper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=0.69in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{hyperref}
+\usepackage{microtype}
+\usepackage{enumitem}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{corollary}{Corollary}
+
+\newcommand{\F}{\mathbb{F}}
+\newcommand{\GL}{\mathrm{GL}}
+\newcommand{\ROL}{\mathrm{ROL}}
+\newcommand{\ROR}{\mathrm{ROR}}
+\newcommand{\Aut}{\mathrm{Aut}}
+\newcommand{\Stab}{\mathrm{Stab}}
+\newcommand{\wt}{\mathrm{wt}}
+\newcommand{\XOR}{\mathrm{XOR}}
+\newcommand{\OptS}{\texttt{Optimal\_S9}}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=black,
+  urlcolor=black,
+  pdftitle={Reverse-Engineering the Magma and GOST2 S-Boxes: Shared-Core Construction and Linear-Structure Regressions},
+  pdfauthor={Ahmet Eren Eravsar}
+}
+
+\title{Reverse-Engineering the Magma and GOST2 S-Boxes:\\ Shared-Core Construction and Linear-Structure Regressions}
+\author{Ahmet Eren Erav\c{s}ar\\ \texttt{er@eravsar.org}}
+\date{24 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Russia's block-cipher standard GOST R 34.12-2015 defines Kuznyechik and the 64-bit Feistel cipher Magma (RFC 8891). While Kuznyechik's 8-bit S-box has been reverse-engineered, Magma's eight 4-bit S-boxes $\Pi'_0, \dots, \Pi'_7$ (\texttt{id-tc26-gost-28147-param-Z}) were published solely as opaque lookup tables. We show that all eight Magma S-boxes and both 2-GOST / GOST2 S-boxes share an undocumented asymmetric \OptS\ ($|\Aut| = 1$) construction: all ten share a canonical output origin ($a_k = 0$), satisfy $\mathrm{GOST2}_1(x) = \Pi'_7((11 - x) \bmod 16)$, and across the nine independent tables (dropping the deterministic transform $\mathrm{GOST2}_1$) obey tight output-matrix constraints ($S_{4032}$ and the exploratory family $L_{576}$, with 8 of 9 in $F_{120}$), while input layers $(B_k, b_k)$ exhibit no basis-minimized XOR compression. Under an i.i.d.\ uniform optimal null, Theorem~\ref{thm:origin} yields $3.611 \times 10^{-15}$ ($k = 8$, Magma) and $3.134 \times 10^{-17}$ ($k = 9$, adding $\mathrm{GOST2}_2$), tightening to $4.943 \times 10^{-18}$ and $8.582 \times 10^{-21}$ with $S_{4032}$ (and $2.330 \times 10^{-22}$ to $5.783 \times 10^{-26}$ for the post-hoc family $L_{576}$). Unlike Russia's 2006 CryptoPro-B, C, and D sets (24 of 24 with $\#\mathrm{LS} = 0$, each spanning 3 to 5 optimal classes with no common \texttt{Optimal\_S13} output origin inside any set), Magma's construction introduces probability-1 round invariants, a 3-S-box resonance cycle, measurable single-key differential-linear regressions through 15 rounds, and local fault/side-channel weaknesses, while structural evidence favors an engineering shortcut over a deliberate backdoor.
+\end{abstract}
+
+\paragraph{AI-use designation.} \emph{Predominantly AI-generated work.} The human author set the research direction and takes full responsibility for all claims, proofs, code, and citations; Google Gemini 4 Neon performed the algebraic searches, proofs, implementations, experiments, figures, and manuscript drafting.
+
+\section{Introduction}
+
+When Russia standardized its modern symmetric ciphers in GOST R 34.12-2015 (later adopted as GOST 34.12-2018 and documented in IETF RFC 7836~\cite{RFC7836}, RFC 8891~\cite{RFC8891}, and RFC 9189~\cite{RFC9189}), it defined two block ciphers: the 128-bit SPN cipher Kuznyechik and the 64-bit Feistel cipher Magma. Magma retains the 32-round Feistel network and 256-bit key schedule of legacy GOST 28147-89, replacing its historically unspecified substitution tables with eight fixed 4-bit S-boxes $\Pi'_0, \dots, \Pi'_7$ registered as \texttt{id-tc26-gost-28147-param-Z}. In both ciphers, Technical Committee 26 (TC 26) published the S-boxes solely as opaque lookup tables without disclosing their generation criteria.
+
+For Kuznyechik and the companion hash function Streebog, Biryukov, Perrin, and Udovenko~\cite{BPU16} and Perrin~\cite{Per19} uncovered an undocumented finite-field decomposition (\texttt{TKlog}) masked by linear layers. That discovery prompted sustained scrutiny at the IETF and ISO/IEC JTC 1/SC 27, yet Magma's eight 4-bit S-boxes in the same standard have not received a comparable forensic audit.
+
+We show that Magma's S-boxes likewise originate from an undocumented algebraic construction shared directly with the lightweight proposal 2-GOST / GOST2~\cite{DDM15}. Whereas Kuznyechik's hidden structure preserved full algebraic degree (7) and introduced no known S-box-level cryptanalytic penalty, Magma's undocumented output restriction departed from the zero-linear-structure discipline of Russia's 2006 CryptoPro-B, C, and D parameter sets~\cite{RFC4357}, creating exact probability-1 round invariants and measurable single-key differential-linear regressions.
+
+\paragraph{Contributions.} Our work centers on the forensic anatomy of Magma and GOST2 and quantifies the concrete security cost of TC 26's hidden shortcut relative to Russia's 2006 CryptoPro-B, C, and D sets:
+\begin{enumerate}[leftmargin=1.6em,itemsep=2pt]
+  \item \textbf{Shared-core anatomy and exact 16-class null bounds (Section~\ref{sec:structure}):} We show that all eight Magma S-boxes and both GOST2 S-boxes belong to \OptS\ ($|\Aut| = 1$), satisfy $\mathrm{GOST2}_1(x) = \Pi'_7((11 - x) \bmod 16)$, share a canonical forward output origin ($a_k = 0$), and across the nine independent tables (dropping $\mathrm{GOST2}_1$) obey output subspace ($S_{4032}$), XOR-gate, and exploratory linear-invariant ($L_{576}$, 8 of 9 in $F_{120}$) constraints, while input layers $(B_k, b_k)$ show no basis-minimized XOR compression. Exact 16-class null bounds (Theorem~\ref{thm:origin} and Corollary~\ref{cor:f120}) give $3.611 \times 10^{-15}$ ($k = 8$) and $3.134 \times 10^{-17}$ ($k = 9$), reaching $4.943 \times 10^{-18}$ to $8.582 \times 10^{-21}$ with $S_{4032}$ (and $2.330 \times 10^{-22}$ to $5.783 \times 10^{-26}$ for post-hoc $L_{576}$), with 0 matches across all 11 non-Russian \OptS\ tables in SageMath's 192-S-box database and no common \texttt{Optimal\_S13} output origin inside any CryptoPro-B, C, or D set.
+  \item \textbf{Exact round invariants and historical regression (Section~\ref{sec:invariants}):} Confining output MSB $y_3$ to $\{v_0, v_3, v_0 \oplus v_3\}$ places a quadratic coordinate on $y_3$ for four Magma S-boxes and makes $y_3$ independent of nibble input MSB $x_3$ in $\Pi'_1$ and $\Pi'_4$. This yields two probability-1 round invariants, a 4-round deterministic zero bit, and a 5-round impossible differential adding a fifth deterministic zero bit beyond GOST's generic Nibble-0 trail (Theorem~\ref{thm:invariants}), reversing the $\#\mathrm{LS} = 0$ discipline achieved across 24 of 24 S-boxes in 2006 CryptoPro-B, C, and D.
+  \item \textbf{Quantified single-key regression (Section~\ref{sec:singlekey}):} Magma's $\ROL_{11}$ couples $\Pi'_1$ and $\Pi'_4$ into a closed 3-S-box resonance cycle, yielding a $2.4\times$ to $5.0\times$ bias gap across the scanned $32 \times 32$ single-bit space ($5.8\times$ to $25\times$ data, confirmed under both signed mean and fixed-key RMS) at 11 rounds, zero-key-guess carry-integrated distinguishers at 12 and 13 rounds, and a $32\times$ ceteris paribus bottom key-recovery discount on bit 30 from $x_3$-independence (verified experimentally in single-key recovery at 14 and 15 rounds).
+  \item \textbf{Physical margin and generator assessment (Section~\ref{sec:discussion}):} Theorem~\ref{thm:invariants}(1) induces probability-1 local fault masking, single-bit side-channel blindness to $K_0[7]$ and $K_0[19]$, and deeper statistical fault propagation past 12-round outer shields ($r_f = 19$ in $2^{21}$ faults). Structural asymmetry rules out finite-field power maps and symmetric ASIC-minimization generators, pointing to an asymmetric two-stage engineering shortcut rather than a deliberate backdoor.
+\end{enumerate}
+
+\paragraph{Reproducibility.} All core algebraic proofs, statistical bounds, RFC 8891 test vectors, XSL and 3-round iterative negative controls, 1R--5R invariant checks, Figure~\ref{fig:decay} plotting code, and C/OpenMP programs reproducing Figure~\ref{fig:decay}, Tables~\ref{tab:bayes} and~\ref{tab:keyrec}, and Section~\ref{sec:physical} (alongside exact RFC 4357 CryptoPro-B, C, and D controls) are publicly available at \url{https://github.com/aeeravsar/magma-sbox-forensics} (\texttt{code/verify\_algebra.py}, \texttt{code/plot\_fig2.py}, and \texttt{code/src/}).
+
+\section{Preliminaries and the 2006 CryptoPro Baseline}
+\label{sec:prelim}
+
+\subsection{Magma Specification and Round Indexing}
+
+Magma encrypts 64-bit blocks $(L_0, R_0) \in \{0,1\}^{32} \times \{0,1\}^{32}$ under a 256-bit key parsed into eight 32-bit subkeys $K_0, \dots, K_7$. Throughout this paper we use 0-indexed round numbers $r = 0, \dots, 31$ (corresponding to 1-indexed Round $r+1$). RFC 8891~\cite{RFC8891} assigns round keys $k_0, \dots, k_{23} = (K_0, \dots, K_7)$ repeated three times, followed by $k_{24}, \dots, k_{31} = (K_7, \dots, K_0)$. Each round $r$ updates the state via
+\[
+  (L_{r+1}, R_{r+1}) = (R_r,\, L_r \oplus g[k_r](R_r)), \qquad
+  g[k](R) = \ROL_{11}\!\bigl(t((R + k) \bmod 2^{32})\bigr),
+\]
+where $t$ applies eight 4-bit S-boxes $\Pi'_0, \dots, \Pi'_7$ in parallel to nibbles 0 through 7 (nibble $i$ occupies bits $4i$ through $4i+3$, with bit 0 as LSB), and $\ROL_{11}$ rotates left by 11 bits. On the final round $r = 31$, RFC 8891 omits the Feistel swap. Our implementation matches RFC 7836 Appendix C~\cite{RFC7836}, RFC 8891 Section 4.1~\cite{RFC8891}, and the official RFC 8891 Appendix A.4 test vector (\texttt{0x4ee901e5c2d8ca3d}).
+
+\subsection{Optimal 4-Bit Classes and the 2006 CryptoPro Baseline}
+
+Two 4-bit bijections $S_1, S_2 : \F_2^4 \to \F_2^4$ are affine equivalent~\cite{BDBP03} if there exist $A, B \in \GL(4,2)$ and $a, b \in \F_2^4$ such that $S_2(x) = A(S_1(B(x) \oplus b)) \oplus a$ for all $x \in \F_2^4$. Leander and Poschmann~\cite{LP07} proved that all $749{,}123{,}665{,}920$ optimal 4-bit bijections (differential uniformity $\mathrm{DU} = 4$ and linearity $\mathrm{LU} = 8$, representing $3.5804\%$ of $16!$) partition into 16 affine equivalence classes \texttt{Optimal\_S0} through \texttt{Optimal\_S15}. Since $|\GL(4,2)| = 20{,}160$, each class $C_i$ with automorphism group order $g_i = |\Aut(C_i)|$ occupies exact fraction $5/(36 g_i)$ of all optimal 4-bit bijections:
+\begin{itemize}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{Five trivial-automorphism classes} (\texttt{S9, S10, S13, S14, S15}): $g_i = 1$, share $5/36 = 13.889\%$ each. Four (\texttt{S9, S10, S14, S15}) have boomerang uniformity $\mathrm{BCT} = 10$~\cite{CHP+18,BC18}, one quadratic (degree-2) nonzero output component, and 3 probability-1 linear structures~\cite{Eve88} ($\#\mathrm{LS} = 3$). \texttt{S13} has minimum component degree 3, $\#\mathrm{LS} = 0$, and $\mathrm{BCT} = 10$.
+  \item \textbf{Four high-BCT classes} (\texttt{S0, S1, S2, S8}): $g_i = 4$, share $5/144 = 3.472\%$ each, with $\mathrm{BCT} = 16$, 3 quadratic components, and $\#\mathrm{LS} = 9$.
+  \item \textbf{Seven remaining linear-structure-free classes} (\texttt{S3, S4, S5, S6, S7, S11, S12}): minimum component degree 3, $\#\mathrm{LS} = 0$, $g_i \in \{4, 5, 12, 60\}$, and $\mathrm{BCT} \in \{6, 8, 10\}$. Together with \texttt{S13}, the eight $\#\mathrm{LS} = 0$ classes account for exactly $11/36 = 30.556\%$ of all optimal 4-bit bijections.
+\end{itemize}
+
+Russia's 2006 parameter sets CryptoPro-B, CryptoPro-C, and CryptoPro-D~\cite{RFC4357} (24 S-boxes total) provide a direct historical baseline. All 24 S-boxes are optimal ($\mathrm{DU} = 4, \mathrm{LU} = 8$), and all 24 satisfy minimum component degree 3 and $\#\mathrm{LS} = 0$. Since $(11/36)^{24} = 4.39 \times 10^{-13}$, the 2006 CryptoPro designers explicitly excluded every class containing linear structures. Their 24 S-boxes span six distinct $\#\mathrm{LS} = 0$ classes (\texttt{S4, S6, S7, S11, S12, S13}), place 0 of 24 in \OptS, span 3 to 5 distinct classes within each parameter set, and share no common output origin across any set's \texttt{Optimal\_S13} tables (verified in \texttt{verify\_algebra.py}). (Older legacy Russian tables such as \texttt{CryptoPro-A}, \texttt{TestParamSet}, and the Central Bank of Russia set are predominantly non-optimal and share no S-boxes or shared-core structure with Magma.)
+
+\section{Undocumented Shared-Core Structure in Magma and GOST2}
+\label{sec:structure}
+
+\subsection{Provenance Link to 2-GOST / GOST2}
+
+In 2014/2015, Dmukh, Dygin, and Marshalko published 2-GOST / GOST2, a lightweight modification of GOST 28147-89~\cite{DDM15}. They specify two 4-bit S-boxes $\pi_1$ ($\mathrm{GOST2}_1$) and $\pi_2$ ($\mathrm{GOST2}_2$) and remark only: \emph{``These substitutions have been previously proposed during ISO standardization process, and have minimal linear and differential characteristics, and in terms of [Leander-Poschmann 2007] could be considered as `optimal'.''} Neither that paper nor GOST R 34.12-2015 discloses any algebraic relationship between these S-boxes.
+
+Direct inspection (full lookup tables appear in Appendix~\ref{app:tables}) establishes the exact modular identity
+\[
+  \mathrm{GOST2}_1(x) = \Pi'_7\bigl((11 - x) \bmod 16\bigr) \qquad \text{for all } x \in \{0, \dots, 15\}.
+\]
+Because $11 \equiv 3 \pmod 4$, the modular map $x \mapsto (11 - x) \bmod 16$ is simultaneously an exact $\F_2^4$-affine map (linear columns $(1, 2, 12, 8)$ plus offset 11). It preserves optimality while eliminating both fixed points (5 and 10) of $\Pi'_7$. Both $\mathrm{GOST2}_1$ and $\mathrm{GOST2}_2$ have zero fixed points, confirming that Magma and GOST2 drew from the same TC 26 / ISO S-box pool.
+
+\subsection{Canonical Decomposition}
+
+All eight Magma S-boxes $\Pi'_0, \dots, \Pi'_7$ and both GOST2 S-boxes belong to \OptS\ ($|\Aut| = 1$, $\mathrm{BCT} = 10$, $\#\mathrm{LS} = 3$). Because $|\Aut(\OptS)| = 1$, the affine decomposition $(A_k, a_k, B_k, b_k)$ relative to any fixed representative is mathematically unique, leaving zero gauge ambiguity. Define the canonical core permutation $T_{\mathrm{base}}$ (with $T_{\mathrm{base}}(0) = 0$ and $A_1 = I$; relative to Leander-Poschmann's $G_9$, this shifts the output by 8 before the linear map, since $a_k^{(G_9)} = A_k^{(G_9)}(8)$ for all ten S-boxes):
+\[
+  T_{\mathrm{base}} = [0, 11, 12, 10, 1, 4, 8, 3, 6, 2, 14, 7, 5, 9, 15, 13].
+\]
+
+Table~\ref{tab:decomp} lists the unique decomposition $S_k(x) = A_k(T_{\mathrm{base}}(B_k(x) \oplus b_k)) \oplus a_k$ for all ten S-boxes, verified programmatically across all 16 inputs by \texttt{verify\_algebra.py}. Matrices are written by their four columns (images of $e_0 = 1, e_1 = 2, e_2 = 4, e_3 = 8$), $\wt(A_k)$ is the matrix Hamming weight, and $\XOR(\cdot)$ is the exact minimum number of in-place 2-input XOR gates allowing free wire permutations (computed via exhaustive BFS over all $20{,}160$ matrices in $\GL(4,2)$).
+
+\begin{table}[htb]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccccc@{}}
+\toprule
+S-Box & $A_k$ (cols 1, 2, 4, 8) & $a_k$ & $\wt(A_k)$ & $\XOR(A_k)$ & $B_k$ (cols 1, 2, 4, 8) & $b_k$ & $\XOR(B_k)$ & Output MSB $y_3$ & Fix.\ pts \\
+\midrule
+Magma $\Pi'_0$ & \texttt{(4, 3, 2, 8)}  & 0 & 5 & 1 & \texttt{(9, 1, 15, 2)}   & 13 & 3 & $v_3$ (deg 2) & 1 \\
+Magma $\Pi'_1$ & \texttt{(1, 2, 4, 8)}  & 0 & 4 & 0 & \texttt{(14, 1, 5, 12)}  &  8 & 3 & $v_3$ (deg 2) & 4 \\
+Magma $\Pi'_2$ & \texttt{(9, 3, 5, 1)}  & 0 & 7 & 3 & \texttt{(8, 4, 2, 15)}   &  1 & 3 & $v_0$ & 1 \\
+Magma $\Pi'_3$ & \texttt{(8, 3, 4, 5)}  & 0 & 6 & 2 & \texttt{(8, 6, 1, 4)}    & 12 & 1 & $v_0$ & 2 \\
+Magma $\Pi'_4$ & \texttt{(2, 3, 5, 9)}  & 0 & 7 & 3 & \texttt{(6, 9, 13, 12)}  & 12 & 4 & $v_3$ (deg 2) & 2 \\
+Magma $\Pi'_5$ & \texttt{(8, 2, 4, 13)} & 0 & 6 & 2 & \texttt{(11, 14, 15, 7)} & 13 & 5 & $v_0 \oplus v_3$ & 1 \\
+Magma $\Pi'_6$ & \texttt{(4, 3, 5, 9)}  & 0 & 7 & 3 & \texttt{(14, 4, 7, 5)}   & 15 & 4 & $v_3$ (deg 2) & 1 \\
+Magma $\Pi'_7$ & \texttt{(9, 2, 4, 10)} & 0 & 6 & 2 & \texttt{(14, 3, 1, 4)}   &  1 & 3 & $v_0 \oplus v_3$ & 2 \\
+\midrule
+$\mathrm{GOST2}_1$ & \texttt{(9, 2, 4, 10)} & 0 & 6 & 2 & \texttt{(14, 3, 5, 4)}  &  8 & 4 & $v_0 \oplus v_3$ & 0 \\
+$\mathrm{GOST2}_2$ & \texttt{(9, 2, 5, 8)}  & 0 & 6 & 2 & \texttt{(11, 13, 3, 9)} & 11 & 4 & $v_0 \oplus v_3$ & 0 \\
+\bottomrule
+\end{tabular}}
+\caption{Unique decompositions $S_k(x) = A_k(T_{\mathrm{base}}(B_k(x) \oplus b_k)) \oplus a_k$ for all eight Magma S-boxes and both GOST2 S-boxes. Every S-box has $a_k = 0$, and output maps $A_k$ average 2.00 two-input XOR gates compared to 3.40 for $B_k$ and 3.43 for uniform random matrices in $\GL(4,2)$.}
+\label{tab:decomp}
+\end{table}
+
+Four structural invariants establish that $T_{\mathrm{base}}$'s output basis is canonically fixed by \OptS\ rather than an artifact of setting $A_1 = I$. First, all ten S-boxes satisfy $a_k = 0$ in the forward direction (versus 0 of 10 in the inverse direction). Second, in $T_{\mathrm{base}}$, $v_3$ (mask 8) is the unique quadratic output coordinate, and $\{2, 4, 9\} = \{e_1, e_2, e_0 \oplus e_3\}$ are the unique three output differences attaining $\mathrm{DDT}_{\max}(\Delta y) = 2$. Under the canonical basis change $U_{\mathrm{alt}} = (9, 2, 4, 8)$ mapping $\{2, 4, 9\} \to \{1, 2, 4\}$, $T_{\mathrm{alt}} = U_{\mathrm{alt}}^{-1} \circ T_{\mathrm{base}}$ attains the global minimum $\sum_k \mathrm{rank}(A_k U + I) = 16$ across the nine independent S-boxes (8 of 9 satisfying $\mathrm{rank} \le 2$, 7 of 9 unipotent, and 3 of 9 rank-1 involutions; across all ten tables including $\mathrm{GOST2}_1$, $U_{\mathrm{alt}}$ is the unique minimizer at sum 17).
+
+Third, exhaustive search over all $20{,}160$ matrices $U \in \GL(4,2)$ proves that $T_{\mathrm{base}}$'s output basis is the unique global minimum of total output XOR gate count across the nine independent S-boxes ($\sum_k \XOR(A_k U) = 18$, mean $2.00$, achieved exclusively by the 24 wire permutations of $I$, compared against typical random 9-tuple minima near 23 across all 840 bases and bounded exactly by Corollary~\ref{cor:f120}(1); without free wire permutations, $U = I$ is the single unique minimizer across all $20{,}160$ matrices at sum 29, mean $3.22$ versus $5.69$ unoptimized random, making $A_1 = I$ an output of global XOR minimization rather than an arbitrary convention), whereas neither left shifts $U B_k$ nor right shifts $B_k U$ exhibit comparable basis-minimized XOR compression (minimum 9-table sums 25 and 26). Fourth, all ten $A_k$ (with zero exceptions, including $\Pi'_0$) map the 2-dimensional plane $V_2 = \mathrm{span}(e_1, e_2)$ into the hyperplane $H_3 = \{y_3 = 0\}$ ($S_{4032}$, exact size $4{,}032/20{,}160 = 1/5$) and lie inside the exact 576-matrix linear-constraint family $L_{576}$ ($A(e_1) \in \{2, 3\}$ and $A(e_2) \in \{2, 3, 4, 5\}$, exact fraction $576/20{,}160 = 1/35$; note that $\det(A + I) = 0$ holds automatically on $544/576$ of $L_{576}$ and all $120/120$ of $F_{120}$). Furthermore, all nine matrices other than $\Pi'_0$ lie inside the tighter 120-matrix block family $F_{120}$ ($0.595\%$ of $\GL(4,2)$): $A(e_1) \in \{2, 3\}$, $A(e_2) \in \{4, 5\}$, and Hamming weight $\le 1$ on the $2 \times 2$ coupling block mapping $(e_0, e_3) \to (y_1, y_2)$. Across all eight Magma S-boxes, the 32 output-bit linear functionals reuse only 17 distinct (bit, mask) pairs versus a random mean of 25.5 of 32.
+
+\subsection{Exact Statistical Bounds}
+\label{sec:stats}
+
+To rule out post-hoc selection bias or basis-choice artifacts, we test the null hypothesis that $k$ optimal 4-bit S-boxes are sampled independently and uniformly from all $749{,}123{,}665{,}920$ optimal permutations. Because $\mathrm{GOST2}_1$ is an exact modular transform of $\Pi'_7$, we drop $\mathrm{GOST2}_1$ and evaluate $k = 8$ (Magma alone) and $k = 9$ (Magma plus $\mathrm{GOST2}_2$).
+
+\begin{theorem}[Exact Shared-Origin Probability Across All 16 Optimal Classes]
+\label{thm:origin}
+Let $S_1, \dots, S_k$ be sampled independently and uniformly among all optimal 4-bit bijections. The exact probability that all $k$ S-boxes lie in the same affine equivalence class $C_i$ and admit a common reference $S_{\mathrm{ref}} \in C_i$ with zero output constant ($a_j = 0$ for all $j$) is
+\[
+  P_{\mathrm{joint}}(k) = \sum_{i=0}^{15} \left(\frac{5}{36 g_i}\right)^k \sum_{O \in \mathrm{Orb}_i} \left(\frac{|O|}{16}\right)^k,
+\]
+where $\mathrm{Orb}_i$ is the orbit partition of $\F_2^4$ under the output origin-shift action $v \mapsto A^{-1}(v \oplus a)$ of $\Aut(C_i)$. Evaluating this exact sum gives $P_{\mathrm{joint}}(8) = 3.611 \times 10^{-15}$ and $P_{\mathrm{joint}}(9) = 3.134 \times 10^{-17}$.
+\end{theorem}
+
+\begin{proof}
+Condition on all $k$ draws landing in class $C_i$ (probability $(5/(36 g_i))^k$). Shifting a fixed reference $S_{\mathrm{ref}}$ by $c \in \F_2^4$ replaces $a_j$ with $a_j \oplus A_j(c)$, so $a_j = 0$ holds iff $A_j^{-1}(a_j) = c$ for one of the $g_i$ equivalent representations of $S_j$. Under $\Aut(C_i)$, the valid origin shifts for $S_j$ form the orbit of a uniformly random $v_j \in \F_2^4$ under $v \mapsto A^{-1}(v \oplus a)$. Since group orbits partition $\F_2^4$, all $k$ S-boxes share a common valid origin $c$ iff all $k$ uniform draws fall in the same orbit $O$, which occurs with exact probability $\sum_O (|O|/16)^k$. Exhaustive enumeration of $\Aut(C_i)$ across all 16 classes (tabulated in Appendix~\ref{app:orbits} for hand verification) yields the stated values with no separate look-elsewhere factor required over classes or origin shifts.
+\end{proof}
+
+\begin{corollary}[Parameter-Free Output Constraints and Stabilizer-Corrected $L_{576}$ / $F_{120}$ Bounds]
+\label{cor:f120}
+Under the same null hypothesis, combining Theorem~\ref{thm:origin} with basis-free output-matrix restrictions yields three progressively tighter upper bounds:
+\begin{enumerate}[leftmargin=1.6em,itemsep=2pt]
+  \item \textbf{Parameter-free subspace inclusion ($S_{4032}$, all $k/k$, 0 free parameters):} Requiring all $k$ output matrices to map some 2-dimensional plane $V_2$ into some 3-dimensional hyperplane $H_3$ ($525$ pairs in $\F_2^4$, fraction $1/5$ each) gives $4.943 \times 10^{-18}$ ($k = 8$) and $8.582 \times 10^{-21}$ ($k = 9$). Similarly, parameter-free XOR-gate compression ($\sum_{j=1}^k \XOR(A_j U) \le 2k$ for some $U \in \GL(4,2)$ across all $840$ distinct bases modulo wire permutations) gives $3.022 \times 10^{-17}$ ($k = 8$) and $7.421 \times 10^{-20}$ ($k = 9$).
+  \item \textbf{Zero-exception linear-constraint family ($L_{576}$, all $k/k$):} Requiring all $k$ matrices to lie in one conjugate $L L_{576} R$ ($|\Stab(L_{576})| = 3{,}072$, orbit $N_{\mathrm{LE}} = 132{,}300$) gives $2.330 \times 10^{-22}$ ($k = 8$) and $5.783 \times 10^{-26}$ ($k = 9$).
+  \item \textbf{Descriptive 9-of-10 refinement ($F_{120}$, $(k-1)/k$):} Requiring at least $k - 1$ matrices to lie in one conjugate $L F_{120} R$ ($|\Stab(F_{120})| = 32$, orbit $N_{\mathrm{LE}} = 12{,}700{,}800$) gives $1.586 \times 10^{-25}$ ($k = 8$) and $9.217 \times 10^{-30}$ ($k = 9$) canonically (fixing the standard output bit basis $L = I$ and sweeping all $20{,}160$ matrices $R \in \GL(4,2)$), and $9.989 \times 10^{-23}$ ($k = 8$) and $5.807 \times 10^{-27}$ ($k = 9$) basis-free.
+\end{enumerate}
+\end{corollary}
+
+\begin{proof}
+Conditioned on $v_j \in O$ and a shared origin $c \in O$, the representations of $S_j$ preserving $a_j = 0$ form a coset of the point stabilizer $H_O = \Stab_{\Aut(C_i)}(c)$ of order $h_O = g_i / |O|$ by the orbit-stabilizer theorem. For any fixed target family $\mathcal{F} \subset \GL(4,2)$ of size $|\mathcal{F}|$, a uniformly random $A_j \in \GL(4,2)$ admits an $H_O$-equivalent representative inside $\mathcal{F}$ with probability at most $p_{\mathcal{F}}(O) = \min(1, h_O |\mathcal{F}| / 20{,}160)$. Multiplying each $(C_i, O)$ term of Theorem~\ref{thm:origin} by the capped union bound $\min(1, N_{\mathrm{LE}}\,p_{\mathcal{F}}(O)^k)$ (or $\min(1, N_{\mathrm{LE}}\,k\,p_{\mathcal{F}}(O)^{k-1})$ for $(k-1)/k$, with $N_{\mathrm{LE}} = 20{,}160^2 / |\Stab(\mathcal{F})|$) yields all stated bounds (with exact discrete convolution over $\GL(4,2)$'s XOR-gate histogram for the XOR bound). We note transparently that while $L_{576}$ and $F_{120}$ capture the observed structure of $A_k$ after inspection, Theorem~\ref{thm:origin} and item~(1) carry zero post-hoc predicate freedom and already reject independent sampling below $10^{-17}$ ($k = 8$) and $10^{-20}$ ($k = 9$).
+\end{proof}
+
+A sweep across all 192 bijective 4-bit S-boxes in SageMath's reference database (covering Serpent, LBlock, PRESENT, LED, PRINCE, RECTANGLE, TWINE, GIFT, NOEKEON, Midori, SKINNY-64, MANTIS, QARMA, ICEBERG, KLEIN, PRIDE, MIBS, Piccolo, PROST, Hummingbird, CLEFIA, SC2000, LUCIFER, Yarara, Golden S-boxes, and CryptoPro-B/C/D) finds exactly 11 non-Russian \OptS\ S-boxes (\texttt{CLEFIA\_SS2/3}, \texttt{Golden\_S0}, \texttt{Hummingbird\_2\_S1}, \texttt{Qarma\_sigma0}, \texttt{SC2000\_4}, \texttt{SERPENT\_S3/S7}, \texttt{Serpent\_type\_S4/S13}, and \texttt{Yarara}), all verified directly in \texttt{verify\_algebra.py}: 0 of 11 have $a_k = 0$, 0 of 11 lie in $L_{576}$ or $F_{120}$, and their mean $\XOR(A_k)$ is $3.36$ (Table~\ref{tab:controls}).
+
+\begin{table}[htb]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+S-Box Family & Count & In \OptS & $a_k = 0$ & $A_k \in L_{576}$ & $A_k \in F_{120}$ & Mean $\XOR(A_k)$ & Parameter-free ($S_{4032}$) / $L_{576}$ \\
+\midrule
+\textbf{Magma (TC26-Z, 2015)} & \textbf{8} & \textbf{8 / 8} & \textbf{8 / 8} & \textbf{8 / 8} & \textbf{7 / 8} & \textbf{2.00} & $\mathbf{4.943 \times 10^{-18}}$ / $\mathbf{2.330 \times 10^{-22}}$ \\
+\textbf{Magma + GOST2$_2$ (drop GOST2$_1$)} & \textbf{9} & \textbf{9 / 9} & \textbf{9 / 9} & \textbf{9 / 9} & \textbf{8 / 9} & \textbf{2.00} & $\mathbf{8.582 \times 10^{-21}}$ / $\mathbf{5.783 \times 10^{-26}}$ \\
+Non-Russian \OptS\ (SageMath 192) & 11 & 11 / 11 & 0 / 11 & 0 / 11 & 0 / 11 & 3.36 & N/A (uniform control) \\
+CryptoPro-B, C, D (RFC 4357, 2006) & 24 & 0 / 24 & no common & N/A & N/A & N/A & 0 linear structures (24 / 24) \\
+\bottomrule
+\end{tabular}}
+\caption{Comparison of Magma and GOST2 against all 11 non-Russian \OptS\ S-boxes in SageMath's 192-table database and Russia's 2006 CryptoPro-B, C, D sets (all embedded in \texttt{verify\_algebra.py}). Null bounds report parameter-free $S_{4032}$ (525 subspace pairs) and basis-free zero-exception $L_{576}$ ($132{,}300$ conjugates).}
+\label{tab:controls}
+\end{table}
+
+\subsection{Compact Bitslice Circuit and Kuznyechik Cross-Check}
+
+To test whether $T_{\mathrm{base}}$ admits a compact shared software or bitslice core, we observe that $T_{\mathrm{base}}$ evaluates in 5 two-input AND gates and zero NOT gates (within one nonlinear gate of the 4-nonlinear-gate bitsliced optimum of Ullrich et al.~\cite{Ull+11}):
+\begin{verbatim}
+t0 = x1 ^ x3;         t1 = x0 ^ x2 ^ t0;       a1 = x0 & x1;        v3 = x1 ^ (x0 & t1);
+a3 = t0 & (x0 ^ v3);  a4 = x2 & (x0 ^ a1 ^ a3);  a5 = x2 & (a3 ^ x3 ^ v3);
+v0 = x1 ^ x2 ^ v3 ^ a4;   v1 = t0 ^ v3 ^ a1 ^ a5;   v2 = x3 ^ a3 ^ a4;
+\end{verbatim}
+
+To test whether Kuznyechik's 8-bit S-box $\pi$ shares a 4-bit core with Magma, we audited all four 4-bit components of Kuznyechik's \texttt{TKlog} decomposition published by Biryukov, Perrin, and Udovenko~\cite{BPU16} ($\nu_0$, $\nu_1$, $\sigma$, and non-bijective $\phi$, verified in \texttt{verify\_algebra.py}): none are optimal ($\nu_0$ has $\mathrm{DU} = 6, \mathrm{LU} = 8$; $\nu_1$ has $\mathrm{DU} = 16, \mathrm{LU} = 12$; $\sigma$ has $\mathrm{DU} = 6, \mathrm{LU} = 12, \#\mathrm{LS} = 1$), confirming that GOST R 34.12-2015's two standardized ciphers used two distinct undocumented S-box generators.
+
+\section{Exact Round Invariants and Scope of Regression}
+\label{sec:invariants}
+
+\subsection{Quadratic Output MSB and Probability-1 Round Invariants}
+
+In $T_{\mathrm{base}}$, output bit $v_3$ is the unique degree-2 coordinate; all 14 other nonzero output combinations have degree 3. Because every Magma matrix $A_k$ restricts output MSB $y_3$ to $\{v_0, v_3, v_0 \oplus v_3\}$, $y_3$ hits the quadratic coordinate with probability $1/3$ rather than $1/15$. Four Magma S-boxes ($\Pi'_0, \Pi'_1, \Pi'_4, \Pi'_6$) place a quadratic coordinate directly on $y_3$ (by contrast, $\mathrm{GOST2}_1$ and $\mathrm{GOST2}_2$ place it on multi-bit masks $y_0 \oplus y_3$ and $y_0 \oplus y_2 \oplus y_3$). In $\Pi'_1$ and $\Pi'_4$, $y_3$ is completely independent of nibble input MSB $x_3$:
+\[
+  \Pi'_1:\; y_3 = x_0 \oplus x_0 x_1 \oplus x_2 \oplus x_0 x_2 \oplus x_1 x_2, \qquad
+  \Pi'_4:\; y_3 = x_0 \oplus x_2 \oplus x_1 x_2.
+\]
+(At the isolated S-box level, deterministic DDT output bits on Magma's S-boxes and $x_3$-independence of $y_3$ in $\Pi'_1$ and $\Pi'_4$ were noted in Russian literature by Ishchukova and Kalmykov~\cite{IK15} and Soshin~\cite{Sos16}, without identifying their \OptS\ shared-core origin, the CryptoPro $\#\mathrm{LS} = 0$ regression, or round-level exploitation.) Here this aligns each S-box linear structure with modular addition's carry-free nibble MSB, creating exact probability-1 invariants across the round function and five Feistel rounds.
+
+\begin{theorem}[Exact Magma Round Invariants and 5-Round Impossible Differential]
+\label{thm:invariants}
+Let $g[k](R) = \ROL_{11}(t((R + k) \bmod 2^{32}))$ be Magma's round function.
+\begin{enumerate}[leftmargin=1.6em,itemsep=2pt]
+  \item For every $R, k \in \{0,1\}^{32}$, $\mathrm{bit}_{18}(g[k](R) \oplus g[k](R \oplus 2^7)) = 0$ and $\mathrm{bit}_{30}(g[k](R) \oplus g[k](R \oplus 2^{19})) = 0$.
+  \item For any input difference $(\Delta L_0, \Delta R_0) = (c \cdot 2^{28}, 0)$ with $c \in \{1, \dots, 15\}$, after four rounds $r = 0..3$, $\mathrm{bit}_{18}(\Delta L_4) = 0$ holds with probability 1 across all round keys, adding a fifth deterministic zero bit beyond GOST's generic Nibble-0 trail on bits 11..14.
+  \item After five rounds $r = 0..4$, no encryption of such a pair can satisfy $(\Delta L_5 \mathbin{\&} \texttt{0x7F}) = 0$ and $\mathrm{bit}_{18}(\Delta R_5) = 1$, forbidding $2^{56}$ output differences ($1/256$ of output space) regardless of round keys.
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+Flipping bit $4i+3$ (the MSB of nibble $i$) in $(R+k) \bmod 2^{32}$ always flips bit $4i+3$ of the sum and never modifies bits $4i, 4i+1, 4i+2$, regardless of $k$ or lower carries. Since $\Pi'_1$ and $\Pi'_4$ have $y_3$ independent of $x_3$, both output $\Delta y_3 = 0$ with probability 1; $\ROL_{11}$ maps bit 7 to bit 18 and bit 19 to bit 30, proving~(1). Starting from $(c \cdot 2^{28}, 0)$, round $r = 0$ yields $(\Delta L_1, \Delta R_1) = (0, c \cdot 2^{28})$. Round $r = 1$ adds $k_1 \bmod 2^{32}$ with no carry out of bit 31, setting $\Delta L_2 = c \cdot 2^{28}$ (zero on bits 11..14 and 18) and confining $\Delta R_2$ to bits 7..10. In round $r = 2$, bits 0..6 of $\Delta R_2$ are zero, so Nibble 0 receives $\Delta x = 0$ (fixing bits 11..14 of $\Delta R_3 = \Delta L_4 = \Delta L_2 \oplus (g[k_2](R_2) \oplus g[k_2](R_2 \oplus \Delta R_2))$ to 0 for any S-box set) and Nibble 1 receives $\Delta x \in \{0, 8\}$ with zero lower carry, forcing $\mathrm{bit}_{18}(\Delta L_4) = 0$ by~(1) and proving~(2). In round $r = 4$, $\Delta L_4 = \Delta R_5 \oplus (g[k_4](L_5) \oplus g[k_4](L_5 \oplus \Delta L_5))$. Whenever $(\Delta L_5 \mathbin{\&} \texttt{0x7F}) = 0$, Nibble 1 again receives $\Delta x \in \{0, 8\}$ with zero lower carry, forcing $\mathrm{bit}_{18}(\Delta R_5) = \mathrm{bit}_{18}(\Delta L_4) = 0$ and proving~(3).
+\end{proof}
+
+\subsection{Empirical Validation and Negative-Control Audit}
+
+Across $40{,}000$ random trials in \texttt{verify\_algebra.py}, Magma exhibits $0/40{,}000$ violations of $\mathrm{bit}_{18}(\Delta L_4) = 0$ and $0/5{,}291$ violations of Theorem~\ref{thm:invariants}(3), compared to $13.40\%$ to $26.48\%$ (4R) and $24.8\%$ to $43.1\%$ (5R) across exact RFC 4357 CryptoPro-B, C, and D. Because bits 11..14 (via $\Pi'_0$) already provide a generic 5-round impossible differential on every GOST S-box set (cf.\ Knudsen~\cite{Knu98} for bijective-round Feistel ciphers), Theorem~\ref{thm:invariants}(3) widens the deterministic constraint from 4 bits to 5 bits rather than extending impossible-differential round count.
+
+Complementary negative-control audits confirm that the regression is localized to linear-structure propagation rather than a uniform drop across all cryptanalytic metrics. On classical algebraic and iterative criteria (verified in \texttt{verify\_algebra.py}), Magma matches or slightly outperforms CryptoPro-B, C, and D: every optimal S-box satisfies 21 linearly independent quadratic XSL equations~\cite{CP02}, Magma matches the 3-round iterative differential bound ($2^{-7}$ per active round under the XOR-key approximation, i.e., $2^{-14}$ per 3-round cycle), and its best 3-round iterative linear correlation ($|c| = 2^{-4}$ per active round, $2^{-8}$ per 3-round cycle) improves on CryptoPro-B and C ($|c| = 2^{-3}$ per active round, $2^{-6}$ per 3-round cycle).
+
+\section{Resonance Cycle, Bayes Distinguishers, and Single-Key Key Recovery}
+\label{sec:singlekey}
+
+\subsection{Closed 3-S-Box Resonance Cycle and Global-Optimum 11-Round Scan}
+
+Beyond five rounds, $\ROL_{11}$ couples Magma's two probability-1 invariants into a closed 3-S-box feedback cycle (Figure~\ref{fig:resonance}). Output bit 18 of $\Pi'_1$ lands in Nibble 4 (feeding $\Pi'_4$); output bit 30 of $\Pi'_4$ lands in carry-free Nibble 7 (feeding $\Pi'_7$); and output bit 28 of $\Pi'_7$ rotates directly to bit 7, the MSB of Nibble 1, feeding back into $\Pi'_1$'s probability-1 invariant. Concretely, injecting $\Delta L_0 = 2^{29}$ (modular difference $\pm 2 \pmod{16}$ on carry-out-free Nibble 7) keeps $\Pi'_7$'s output bit 28 (rotated to bit 7) zero with probability $0.75$, leaving Nibble 1 inactive, while even when bit 7 flips, $\Pi'_1$ suppresses bit 18 with probability 1. Keeping bits 15..18 quiet lowers carry and diffusion activity into Nibble 4 so bit 19 from $\Pi'_2$ triggers $\Pi'_4$'s $\Delta x = 8 \Rightarrow \Delta y_3 = 0$ invariant on bit 30.
+
+\begin{figure}[htb]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw=black, rounded corners=2pt, minimum width=3.9cm, minimum height=1.35cm, align=center, font=\small, fill=black!3, line width=0.8pt},
+  dashedbox/.style={draw=black, dashed, rounded corners=2pt, minimum width=3.9cm, minimum height=1.3cm, align=center, font=\small, fill=white, line width=0.7pt},
+  arr/.style={-{Latex[length=2.2mm,width=1.6mm]}, line width=0.8pt}
+]
+  \node[box] (p1) at (0, 0) {\textbf{S-Box $\Pi'_1$}\\{\footnotesize Nibble 1 (bits 4..7)}\\{\footnotesize\emph{$\Delta x = 8 \Rightarrow \Delta y_3 = 0$ (prob.\ 1)}}};
+  \node[box] (p4) at (7.4, 0) {\textbf{S-Box $\Pi'_4$}\\{\footnotesize Nibble 4 (bits 16..19)}\\{\footnotesize\emph{$\Delta x = 8 \Rightarrow \Delta y_3 = 0$ (prob.\ 1)}}};
+  \node[dashedbox] (p7) at (3.7, -2.55) {\textbf{S-Box $\Pi'_7$}\\{\footnotesize Nibble 7 (bits 28..31)}\\{\footnotesize Carry-free word MSB}};
+
+  \draw[arr] (p1.east) -- node[above=2pt, font=\footnotesize] {$\ROL_{11}$: bit $7 \to$ bit $18$} node[below=2pt, font=\scriptsize] {(enters Nibble 4)} (p4.west);
+  \draw[arr] (p4.south) |- node[pos=0.25, right=4pt, align=left, font=\footnotesize] {$\ROL_{11}$: bit $19$\\$\to$ bit $30$\\{\scriptsize (enters Nibble 7)}} (p7.east);
+  \draw[arr] (p7.west) -| node[pos=0.75, left=4pt, align=right, font=\footnotesize] {$\ROL_{11}$: bit $28$\\$\to$ bit $7$\\{\scriptsize (MSB of Nibble 1)}} (p1.south);
+\end{tikzpicture}
+\caption{Closed 3-S-box resonance cycle induced by $\ROL_{11}$ and the two probability-1 round invariants on $\Pi'_1$ and $\Pi'_4$.}
+\label{fig:resonance}
+\end{figure}
+
+To rule out bit-selection artifacts and key-dependent sign cancellations, we ran an exhaustive $32 \times 32$ scan (\texttt{scan\_11r\_resonance.c}) over all single-bit input differences $\Delta L_0 = 2^i$ and single-bit output parities $\mathrm{bit}_j(\Delta L_{11})$ at 11 rounds under the RFC 8891 key schedule (64 fixed keys $\times$ $62{,}500$ pairs $= 4 \times 10^6$ pairs per input bit, tracking both signed mean and fixed-key debiased RMS), followed by independent confirmation of the top candidates from both metrics across 64 fresh keys $\times$ $5 \times 10^5$ pairs ($N = 32 \times 10^6$) to eliminate multiple-testing inflation (Figure~\ref{fig:decay}(b)). Even when every CryptoPro set selects its own optimal input/output bit pair within the scanned $32 \times 32$ single-bit space, Magma peaks at confirmed mean bias $0.003056$ ($34.6\sigma$, positive on 64 of 64 keys, debiased fixed-key $\mathrm{RMS} = 0.003339$) on $2^{29} \to \mathrm{bit}_{30}(\Delta L_{11})$, compared to $0.001273$ (CryptoPro-B, $b_{18} \to b_{18}$, $14.4\sigma$, 60 of 64 positive, $\mathrm{RMS} = 0.001415$), $0.001191$ (CryptoPro-C, $b_{15} \to b_{11}$, $13.5\sigma$, 49 of 64 positive, $\mathrm{RMS} = 0.001650$; $b_{18} \to b_{17}$ is statistically tied), and $0.000607$ (CryptoPro-D, $b_{16} \to b_{11}$, $6.9\sigma$, 52 of 64 positive, $\mathrm{RMS} = 0.000718$). This represents a $2.4\times$ to $5.0\times$ mean-bias advantage ($5.8\times$ to $25\times$ data advantage) and a $2.0\times$ to $4.7\times$ fixed-key RMS advantage in differential-linear attacks~\cite{LH94}.
+
+Figure~\ref{fig:decay}(a) traces the single-bit bias $|\Pr - 1/2|$ of $\Delta L_0 = 2^{29}$ across rounds 4 to 11 ($N = 8 \times 10^6$ RFC 8891 random-key pairs per cipher) on the active resonance bit (bit 18 or bit 30) labeled at each round. At 9 rounds (bit 30), Magma's bias ($0.03877$) exceeds CryptoPro-B ($0.00201$) by $19\times$ and CryptoPro-D ($0.00022$) by over $170\times$. At 11 rounds (bit 30 of $\Delta L_{11}$), Magma retains bias $0.00323$ ($18.3\sigma$ at $8 \times 10^6$ pairs; $0.003056$ / $34.6\sigma$ at $32 \times 10^6$ pairs), while all three CryptoPro sets sit below the $3\sigma$ noise floor on this trail.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig2_dl_decay.pdf}
+\caption{(a) Log-scale decay of differential-linear bias for $\Delta L_0 = 2^{29}$ on active resonance bits across rounds 4 to 11 ($N = 8 \times 10^6$ RFC 8891 random-key pairs). (b) Confirmed 11-round global-optimum single-bit bias ($N = 32 \times 10^6$ fresh pairs after an exhaustive $32 \times 32$ scan at $4 \times 10^6$ pairs/bit, exact RFC 4357 tables).}
+\label{fig:decay}
+\end{figure}
+
+\subsection{Zero-Key-Guess Carry-Integrated Distinguishers (12 and 13 Rounds)}
+
+Single-bit bias vanishes at 12 rounds because $R_{12}[30] = L_{11}[30] \oplus g[k_{11}](L_{12})[30]$ masks $L_{11}[30]$. However, integrating out the unknown round key $k_{11}$ over all 16 nibble values and exact lower-bit carry probabilities yields the Bayes-optimal 1-round pair weight $W_{\mathrm{opt}}(L_{12}, L'_{12}) = \mathbb{E}_k[(-1)^{\Delta g[k](L_{12})[30]}]$ (closed-form expression in Appendix~\ref{app:orbits}; exact analytical $\mathrm{RMS} = 1/\sqrt{12} \approx 0.288675$, a $2.00\times$ SNR and $4.00\times$ data gain over linear carry matching). Over $2^{28}$ pairs across 64 random keys with zero key guesses (\texttt{verify\_12r\_bayes.c}), 12-round single-key $W_{\mathrm{opt}}$ reaches $+29.72\sigma$ on Magma, outperforming all three RFC 4357 controls even when each control uses its own Bayes-optimal $W_{\mathrm{opt}}$ at its global $32 \times 32$ optimal bit (Table~\ref{tab:bayes}).
+
+Magma's $x_3$-independence enables a second zero-key-guess round. Because $11 \bmod 4 = 3$, peeling one additional round backward normally straddles two S-boxes on every 4-bit nibble. For Magma's $\Pi'_4$ (bit 30), however, $x_3$-independence eliminates bit 19 so all three required input bits $L_{12}[18{:}16]$ originate inside a single S-box ($\Pi'_1$) one round later. Marginalizing the carry into nibble 4 and integrating $(k_{11}, k_{12})$ into an L2-resident $16 \times 16 \times 8 \times 8 \times 3$ lookup table $W_{\mathrm{13R}}$ ($\mathrm{RMS} = 0.05151$; retaining bit 0 of $\Pi'_1$ to condition $L_{12}[15]$ further raises the single-nibble RMS to $0.06546$) produces a 13-round single-key distinguisher with zero key guesses (\texttt{verify\_13r\_bayes.c}): over $2^{30}$ pairs (64 random keys), Magma reaches $+9.37\sigma$, whereas CryptoPro-B, C, and D remain consistent with noise under the same single-nibble 8-periodic construction rebuilt per cipher (and lack the $x_3$-independence needed to collapse two rounds into a single nibble). This gives the verified RMS progression $1.000$ (11R) $\to 0.2887$ (12R $W_{\mathrm{opt}}$) $\to 0.05151$ (13R $W_{\mathrm{13R}}$, verified in \texttt{verify\_algebra.py}); integrating further rounds straddles multiple S-boxes without $x_3$-independence relief.
+
+\begin{table}[htb]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Zero-Key-Guess Dist. & Rds & Pairs & Magma (TC26-Z) & CryptoPro-B & CryptoPro-C & CryptoPro-D \\
+\midrule
+12R $W_{\mathrm{opt}}$ (own opt.) & 12 & $2^{28}$ & $\mathbf{+29.72\sigma}$ {\scriptsize($\hat{c}_{11}{=}+.00628$)} & $+11.32\sigma$ {\scriptsize(b18$\to$b18)} & $+13.91\sigma$ {\scriptsize(b18$\to$b17)} & $+3.91\sigma$ {\scriptsize(b16$\to$b11)} \\
+13R $W_{\mathrm{13R}}$ (b29$\to$b30) & 13 & $2^{30}$ & $\mathbf{+9.37\sigma}$ {\scriptsize($\hat{c}_{11}{=}+.00555$)} & $+2.56\sigma$ & $-0.18\sigma$ & $-0.96\sigma$ \\
+\bottomrule
+\end{tabular}
+\caption{Zero-key-guess carry-integrated distinguishers across 64 random keys on 12- and 13-round single-key Magma versus RFC 4357 CryptoPro-B, C, and D. For Magma, $\hat{c}_{11} = \sum W y / \sum W^2 \approx 2 \cdot \mathrm{bias}_{11\mathrm{R}}$ is the estimated 11R correlation. At 12 rounds, each CryptoPro control uses Bayes-optimal $W_{\mathrm{opt}}$ at its own global $32 \times 32$ optimal bit (for CryptoPro-C, we report its tied bit $b_{18} \to b_{17}$ because it achieves a higher 12R $z$-score than $b_{15} \to b_{11}$, $+13.91\sigma$ versus $+12.99\sigma$, favoring the control); at 13 rounds, the carry-marginalized single-nibble table $W_{\mathrm{13R}}$ relies structurally on $\Pi'_4$'s $x_3$-independence.}
+\label{tab:bayes}
+\end{table}
+
+\subsection{Reduced-Round Single-Key Key Recovery (14 and 15 Rounds)}
+
+Magma's S-box regression compounds on two independent axes during differential-linear key recovery: the $5.8\times$ to $25\times$ data reduction from the 11-round resonance cycle, and a $32\times$ reduction in 2-round bottom key-recovery complexity from $\Pi'_4$'s $x_3$-independence. Specifically, peeling the inner round from bit 30 drops $K[19]$ (leaving 7 bits $K[18{:}12]$ instead of 8), and because $\ROR_{11}(18..12) = \text{bits } 7..1$, peeling one additional round stays entirely inside nibbles 0 and 1 ($K[7{:}0]$, zero lower carry). Without $x_3$-independence, bit 19 rotates to bit 8 inside $\Pi'_2$, multiplying the outer peeled round's key-guess space by $16\times$ ($32\times$ combined).
+
+\paragraph{14-round single-key recovery ($r = 0..13$, 100\% of keys, \texttt{verify\_14r\_skdl.c}).} Wrapping the 11-round resonance ($r = 1..11$) with one top round ($r = 0$, fixing $R_0[27{:}0] = 0$ to avoid bit-28 carry ambiguity and recover exact $K_0[31{:}28]$) and the $x_3$-independent 2-round bottom peel ($r = 12$ for $K_4[18{:}12]$ and $r = 13$ for $K_5[7{:}0]$) requires $2^{19}$ key candidates across 19 secret bits for 100\% of 256-bit keys. Over $2^{24}$ chosen plaintexts ($2^{23}$ exact pairs), Magma recovers all 19 bits exactly on 7 of 8 random keys ($+5.7$ to $+24.1\sigma$; the eighth is within $\pm 1$ on $K_4$'s carry guard), whereas RFC 4357 CryptoPro-B, C, and D yield 0 of 6 recoveries on the same trail (Table~\ref{tab:keyrec}).
+
+\paragraph{15-round single-key recovery ($r = 0..14$, $45.4\%$ key class, \texttt{verify\_15r\_skdl.c}).} Extending the top peel across two rounds ($r = 0, 1$) preserves the 11-round resonance ($r = 2..12$) and the same $2^{15}$ bottom peel ($r = 13, 14$: $K_5[18{:}12]$ and $K_6[7{:}0]$). Fixing $R_0 \in \{0, \texttt{0x100}\}$ avoids bit-12 carries for $15/16$ of keys ($K_0[11{:}8] \neq \texttt{0xF}$), confining $\Delta g_0 = \Pi'_2(x) \oplus \Pi'_2(x + 1)$ to its 8 reachable values $\{3, 5, 6, 7, 8, 10, 13, 15\}$ in bits 22:19 ($2.92$ bits of entropy on $K_0[11{:}8]$, narrowing it to 1 to 3 candidates). Fixing $L_0[27{:}23] = 0$ keeps the bit-28 carry into $\Pi'_7$ constant ($31/32$ of keys), and bit-1 parity compatibility $((12 - (K_1[31{:}28] + c_{28})) \mathbin{\&} 2) = 0$ holds for $1/2$ of keys (combined class $(15/16)(31/32)(1/2) = 45.4\%$, $\approx 2^{254.9}$ keys). Pairing inputs via $\Pi'_7(12) \oplus \Pi'_7(14) = 2$ ($\ROL_{11} = \texttt{0x100}$) cancels round $r = 1$ ($\Delta L_2 = 2^{29}, \Delta R_2 = 0$ with probability 1). Scoring all $8 \times 8 \times 128 \times 256 = 2^{21.0}$ valid candidates over $2^{27}$ CPs recovers $20.9$ bits of key information (15 direct subkey bits in $K_5, K_6$ plus $5.9$ bits of relations in $K_0, K_1$) exactly on 7 of 8 random keys ($+6.0$ to $+32.4\sigma$; the eighth is within $\pm 1$ on $K_5$'s carry guard).
+
+For fair control comparison, note that the 2-round top peel relies on a standard 4-bit DDT transition (CryptoPro-B and D possess analogous $\Delta x = 2 \to \Delta y = 2$ pairs $\{5, 7\}$ and $\{1, 3\}$ on $\Pi'_7$, and CryptoPro-C has $\Delta x = 2 \to \Delta y = 1$ on $\{1, 3, 13, 15\}$). In \texttt{verify\_15r\_skdl.c}, CryptoPro-B and D are evaluated using their own $\Pi'_7$ pairs and their own reachable $\Delta g_0$ sets, and still yield 0 of 4 recoveries on Magma's trail. More fundamentally, even if each CryptoPro set switches to its own global $32 \times 32$ optimal 11-round bit and its own top-round transition, it remains handicapped by the $5.8\times$ to $25\times$ data gap ($2^{26.5}$ to $2^{28.7}$ CPs at 14R; $2^{29.5}$ to $2^{31.7}$ CPs at 15R) together with a larger 2-round bottom key space: while $x_3$-independence gives a $32\times$ ceteris paribus discount on bit 30 ($2^{15}$ versus $2^{20}$), CryptoPro-B's optimal bit $b_{18}$ (and CryptoPro-C's tied $b_{17}$) requires $8 + 12 + 4 = 24$ bits ($512\times$ larger, hitting nibbles 5--7 plus guard nibble 4 in the outer round), and CryptoPro-C and D's carry-free Nibble-0 bit $b_{11}$ still requires $4 + 8 + 4 = 16$ bits ($2\times$ larger, hitting nibbles 5--6 plus guard nibble 4) alongside a $6.6\times$ to $25\times$ data penalty.
+
+\begin{table}[htb]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.0pt}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Single-Key Key Recovery & Rounds & Key Class & Data (CPs) & Key Space & Magma (TC26-Z) & CryptoPro Controls \\
+\midrule
+14R SK DL (\texttt{verify\_14r\_skdl.c}) & 14 / 32 & $100\%$ & $2^{24}$ & $2^{19}$ (19b) & \textbf{7 / 8 exact (8 / 8 $\pm 1$)} & 0 / 6 on Magma trail$^\dagger$ \\
+15R SK DL (\texttt{verify\_15r\_skdl.c}) & 15 / 32 & $45.4\%$ & $2^{27}$ & $2^{21.0}$ (20.9b) & \textbf{7 / 8 exact (8 / 8 $\pm 1$)} & 0 / 4 (own $\Pi'_7$ pairs)$^\dagger$ \\
+\bottomrule
+\end{tabular}
+\caption{Experimentally verified single-key differential-linear key recovery on RFC 8891 Magma. $^\dagger$CryptoPro-B, C, and D controls fail on Magma's trail at the stated data budget; even at each CryptoPro set's own global $32 \times 32$ optimal bit, CryptoPro requires $5.8\times$ to $25\times$ more chosen plaintexts alongside a $512\times$ ($b_{18}$/$b_{17}$, 24 bits) or $2\times$ ($b_{11}$, 16 bits) larger 2-round bottom key space (versus $32\times$ ceteris paribus on bit 30).}
+\label{tab:keyrec}
+\end{table}
+
+\section{Discussion, Generator Assessment, and Conclusion}
+\label{sec:discussion}
+
+\subsection{Relation to Generic Full-32-Round GOST Cryptanalysis}
+
+Theoretical single-key attacks on full 32-round GOST 28147-89 by Isobe \cite{Iso11} and Dinur, Dunkelman, and Shamir \cite{DDS12} exploit GOST's reflection property and key schedule at complexities of $2^{192}$ to $2^{225}$ (with analogous key-schedule attacks on GOST2 by Ashur, Bar-On, and Dunkelman \cite{ABD17}), while generic related-key differential attacks initiated by Seki and Kaneko \cite{SK00} (21 rounds) and extended by Ko et al.\ \cite{Ko+04} reach all 32 rounds independently of the S-boxes. None of the single-key results in this paper threaten full 32-round Magma beyond those known generic bounds; rather, our work isolates the undocumented algebraic structure and reduced-round regressions introduced by Magma's 2015 S-box set relative to Russia's 2006 CryptoPro-B, C, and D sets.
+
+\subsection{Physical Implications: Side-Channel Blindness and Statistical Fault Depth}
+\label{sec:physical}
+
+At the single-round implementation level, Theorem~\ref{thm:invariants}(1) implies directly that single-bit faults at bit 7 or bit 19 of $(R_r + k_r)$ are masked with probability 1 at output bits 18 and 30 of $g[k_r](R_r)$, compared to $25\%$ to $75\%$ propagation (mean $50\%$) in CryptoPro-B, C, and D. Symmetrically, single-bit side-channel probes on output bit 18 or bit 30 in rounds $r = 0$ or $r = 31$ are completely blind to key bits $K_0[7]$ and $K_0[19]$, halving local key distinguishability on those nibbles.
+
+Because embedded hardware implementations often restrict fault countermeasures to outer rounds (for example, protecting the last 4 to 12 rounds), Magma's S-box regression also reduces the security margin of partial-round fault shields under statistical fault-linear analysis (DFLA) on unmodified full 32-round RFC 8891 Magma (verified against Appendix A.4 vector \texttt{0x4ee901e5c2d8ca3d}). Injecting a single-bit fault $\Delta L_{19} = 2^{29}$ at round $r_f = 19$ (13 rounds before the ciphertext, bypassing 12-round output shields) drives the 11-round resonance ($r = 19..29$) and reuses the same $x_3$-independent 2-round bottom peel on round 31 ($K_0[7{:}0]$, zero lower carry) and round 30 ($K_1[18{:}12]$, dropping $K_1[19]$). In \texttt{verify\_dfla\_13r\_deep.c} ($2^{21}$ faults, $2^{15}$ key space, $\approx 2$~s/key), Magma yields exact 15-bit recovery on 8 of 8 random keys ($+6.2$ to $+17.1\sigma$), versus 0 of 12 on CryptoPro-B, C, and D on the same trail (and a $5.8\times$ to $25\times$ fault-count regression alongside a $2\times$ on $b_{11}$ to $512\times$ on $b_{18}$ larger 2-round bottom key space even when each CryptoPro set selects its own optimal 11-round fault bit). We emphasize that requiring $2^{21}$ precise internal single-bit faults lies far outside classical few-fault DFA or algebraic fault analysis on GOST~\cite{ZGW+14} and does not represent a practical physical break; rather, it quantifies how Magma's S-box invariants weaken the depth margin of partial-round fault countermeasures relative to 2006 CryptoPro-B, C, and D.
+
+\subsection{Generator Origin and Backdoor Assessment}
+
+Several natural generator hypotheses are ruled out directly by our algebraic invariants (verified in \texttt{verify\_algebra.py}). First, \OptS\ cannot arise from a finite-field power map $x^d$ over $\F_{2^4}$: every optimal power map ($d \in \{7, 11, 13, 14\}$) has $\#\mathrm{LS} = 0$, whereas \OptS\ has $\#\mathrm{LS} = 3$ and $|\Aut| = 1$. Second, pure global ASIC-area minimization across both sides of the core (as in Poschmann, Ling, and Wang~\cite{PLW10}) is ruled out by the sharp input/output asymmetry: across all $20{,}160$ bases, neither $U B_k$ nor $B_k U$ shows basis-minimized XOR compression, whereas only the forward output side is confined to $a_k = 0$ (10 of 10 forward versus 0 of 10 inverse), $L_{576}$ (10 of 10), and $F_{120}$ (9 of 10, reusing only 17 of 32 distinct output-bit rows across all eight Magma tables). This points specifically to an asymmetric two-stage TC 26 script from the 2010 to 2011 ISO standardization effort that fixed one \OptS\ core ($T_{\mathrm{base}}$ / $T_{\mathrm{alt}}$), drew $A_k$ from a small $a_k = 0$ output-mixer template, and freely randomized or tweaked $(B_k, b_k)$ on the input side to diversify tables and eliminate fixed points (directly mirrored by $\mathrm{GOST2}_1(x) = \Pi'_7((11 - x) \bmod 16)$).
+
+Four structural observations argue against a deliberate backdoor in favor of an undocumented engineering shortcut. First, $a_k = 0$ ($p = 16^{-8} = 2.33 \times 10^{-10}$ alone for 9 independent \OptS\ tables sharing any common output origin, or $16^{-7} = 3.73 \times 10^{-9}$ for Magma alone) has zero effect on any differential, linear, impossible-differential, or integral property. Second, $\mathrm{GOST2}_1$ and $\mathrm{GOST2}_2$ share the identical $L_{576}$, $F_{120}$, and $a_k = 0$ template yet place the quadratic coordinate on multi-bit masks, eliminating Magma's single-bit invariants. Third, conditioned on four Magma S-boxes placing $v_3$ on $y_3$, only one of $T_{\mathrm{base}}$'s three linear structures on $v_3$ has constant $c = 0$ ($\Delta x = 12 \Rightarrow \Delta y_3 = 0$; the other two have $c = 1$ and break zero-difference ($\Delta y_3 = 0$) 4R/5R invariants, resonance, outer-round key-peel collapse, side-channel blindness, and fault masking), so uniform random $B_k \in \GL(4,2)$ hits $x_3$-independence ($p = 1/15$) on at least two of the four S-boxes with probability $2.44\%$ ($2.32\%$ for exactly two); summing over $k \in \{2, 3, 4\}$ across all 8 cyclic 3-S-box nibble pairs $(i, (i+3) \bmod 8)$, landing on a resonant pair occurs with exact probability $0.74\%$ ($0.095\%$ specifically for $\{1, 4\}$ closing the carry-out-free Nibble-7 cycle, unlucky but plausible under unreviewed selection). Fourth, 0 of 8 Magma S-boxes admit an alternating balanced nonlinear invariant $g(S(x)) = g(x) \oplus 1$~\cite{TLS16} (versus 2 of 8 on CryptoPro-B and D), their 2-dimensional affine-subspace transition count (6 per S-box versus 5 on CryptoPro) is fixed entirely by \OptS\ membership (all verified in \texttt{verify\_algebra.py}), and single-key bias decays exponentially with no full-32-round black-box break. Because the unconstrained input parameter space $(B_k, b_k)$ spans $164.7$ bits across the nine independent S-boxes ($146.4$ bits for Magma alone), recovering the literal TC 26 script or seed from the lookup tables alone remains infeasible without additional documentation.
+
+\subsection{Conclusion}
+\label{sec:conclusion}
+
+Our audit completes the public forensic picture of GOST R 34.12-2015: both standardized block ciphers, Kuznyechik and Magma, shipped with undocumented algebraic structure hidden behind opaque lookup tables. Even without malicious intent, concealing an S-box generator prevented independent review, abandoned the $\#\mathrm{LS} = 0$ discipline already achieved by Russia's 2006 CryptoPro-B, C, and D parameter sets, and introduced probability-1 round invariants, a closed 3-S-box resonance cycle, and measurable single-key differential-linear regressions. Transparent, verifiable S-box design criteria remain essential in cryptographic standardization.
+
+{\footnotesize
+\begin{thebibliography}{RFC9189}
+\setlength{\itemsep}{1.0pt}
+\bibitem[ABD17]{ABD17} T. Ashur, A. Bar-On, and O. Dunkelman. \emph{Cryptanalysis of GOST2}. IACR Transactions on Symmetric Cryptology (ToSC), 2017(1):203--214, 2017.
+\bibitem[BC18]{BC18} C. Boura and A. Canteaut. \emph{On the Boomerang Uniformity of Cryptographic Sboxes}. IACR Transactions on Symmetric Cryptology (ToSC), 2018(3):290--310, 2018.
+\bibitem[BDBP03]{BDBP03} A. Biryukov, C. De Canni\`ere, A. Braeken, and B. Preneel. \emph{A Toolbox for Cryptanalysis: Linear and Affine Equivalence Algorithms}. In EUROCRYPT 2003, LNCS 2656, pp.~33--50, Springer, 2003.
+\bibitem[BPU16]{BPU16} A. Biryukov, L. Perrin, and A. Udovenko. \emph{Reverse-Engineering the S-Box of Streebog, Kuznyechik and STRIBOBr1}. In EUROCRYPT 2016, LNCS 9665, pp.~372--402, Springer, 2016.
+\bibitem[CHP+18]{CHP+18} C. Cid, T. Huang, T. Peyrin, Y. Sasaki, and L. Song. \emph{Boomerang Connectivity Table: A New Cryptanalysis Tool}. In EUROCRYPT 2018, Part~II, LNCS 10821, pp.~683--714, Springer, 2018.
+\bibitem[CP02]{CP02} N. T. Courtois and J. Pieprzyk. \emph{Cryptanalysis of Block Ciphers with Overdefined Systems of Equations}. In ASIACRYPT 2002, LNCS 2501, pp.~267--287, Springer, 2002.
+\bibitem[DDM15]{DDM15} A. A. Dmukh, D. M. Dygin, and G. B. Marshalko. \emph{A Lightweight-Friendly Modification of GOST Block Cipher}. Matematicheskie Voprosy Kriptografii, 5(2):47--55, 2014; IACR ePrint Archive, Report 2015/065, 2015.
+\bibitem[DDS12]{DDS12} I. Dinur, O. Dunkelman, and A. Shamir. \emph{Improved Attacks on Full GOST}. In FSE 2012, LNCS 7549, pp.~9--28, Springer, 2012.
+\bibitem[Eve88]{Eve88} J.-H. Evertse. \emph{Linear Structures in Blockciphers}. In EUROCRYPT '87, LNCS 304, pp.~249--266, Springer, 1988.
+\bibitem[IK15]{IK15} E. A. Ishchukova and I. A. Kalmykov. \emph{Differential Properties of Substitution S-Boxes for the GOST 28147-89 Algorithm} (in Russian). Inzhenernyy vestnik Dona (Engineering Journal of Don), No.~4, 2015.
+\bibitem[Iso11]{Iso11} T. Isobe. \emph{A Single-Key Attack on the Full GOST Block Cipher}. In FSE 2011, LNCS 6733, pp.~290--305, Springer, 2011.
+\bibitem[Knu98]{Knu98} L. R. Knudsen. \emph{DEAL: A 128-bit Block Cipher}. Technical Report 151, Department of Informatics, University of Bergen, 1998.
+\bibitem[Ko+04]{Ko+04} Y. Ko, S. Hong, W. Lee, S. Lee, and J.-S. Kang. \emph{Related Key Differential Attacks on 27 Rounds of XTEA and Full-Round GOST}. In FSE 2004, LNCS 3017, pp.~299--316, Springer, 2004.
+\bibitem[LH94]{LH94} S. K. Langford and M. E. Hellman. \emph{Differential-Linear Cryptanalysis}. In CRYPTO 1994, LNCS 839, pp.~17--25, Springer, 1994.
+\bibitem[LP07]{LP07} G. Leander and A. Poschmann. \emph{On the Classification of 4 Bit S-Boxes}. In WAIFI 2007, LNCS 4547, pp.~159--176, Springer, 2007.
+\bibitem[Per19]{Per19} L. Perrin. \emph{Partitions in the S-Box of Streebog and Kuznyechik}. IACR Transactions on Symmetric Cryptology (ToSC), 2019(1):302--329, 2019.
+\bibitem[PLW10]{PLW10} A. Poschmann, S. Ling, and H. Wang. \emph{256 Bit Standardized Crypto for 650 GE: GOST Revisited}. In CHES 2010, LNCS 6225, pp.~219--233, Springer, 2010.
+\bibitem[RFC4357]{RFC4357} V. Popov, I. Kurepkin, and S. Leontiev. \emph{Additional Cryptographic Algorithms for Use with GOST 28147-89, GOST R 34.10-94, GOST R 34.10-2001, and GOST R 34.11-94 Algorithms}. IETF RFC 4357, January 2006.
+\bibitem[RFC7836]{RFC7836} S. Smyshlyaev (Ed.), E. Alekseev, I. Oshkin, V. Popov, S. Leontiev, V. Podobaev, and D. Belyavsky. \emph{Guidelines on the Cryptographic Algorithms to Accompany the Usage of Standards GOST R 34.10-2012 and GOST R 34.11-2012}. IETF RFC 7836, March 2016.
+\bibitem[RFC8891]{RFC8891} V. Dolmatov (Ed.) and D. Baryshkov. \emph{GOST R 34.12-2015: Block Cipher ``Magma''}. IETF RFC 8891, September 2020.
+\bibitem[RFC9189]{RFC9189} S. Smyshlyaev (Ed.), D. Belyavskiy, and E. Alekseev. \emph{GOST Cipher Suites for Transport Layer Security (TLS) Protocol Version 1.2}. IETF RFC 9189, March 2022.
+\bibitem[SK00]{SK00} H. Seki and T. Kaneko. \emph{Differential Cryptanalysis of Reduced Rounds of GOST}. In SAC 2000, LNCS 2012, pp.~315--323, Springer, 2001.
+\bibitem[Sos16]{Sos16} D. A. Soshin. \emph{The Implementation of Magma and 2-GOST Block Cipher Substitutions by Algebraic Threshold Functions} (in Russian). Prikladnaya Diskretnaya Matematika, No.~3(33):53--66, 2016.
+\bibitem[TLS16]{TLS16} Y. Todo, G. Leander, and Y. Sasaki. \emph{Nonlinear Invariant Attack: Practical Attack on Full SCREAM, iSCREAM, and Midori64}. In ASIACRYPT 2016, Part~II, LNCS 10032, pp.~3--33, Springer, 2016.
+\bibitem[Ull+11]{Ull+11} M. Ullrich, C. De Canni\`ere, S. Indesteege, \"O. K\"u\c{c}\"uk, N. Mouha, and B. Preneel. \emph{Finding Optimal Bitsliced Implementations of $4\times 4$-bit S-boxes}. In SKEW 2011, 2011.
+\bibitem[ZGW+14]{ZGW+14} X. Zhao, S. Guo, F. Zhang, T. Wang, Z. Shi, C. Ma, and D. Gu. \emph{Algebraic Fault Analysis on GOST for Key Recovery and Reverse Engineering}. In FDTC 2014, pp.~29--39, IEEE, 2014.
+\end{thebibliography}
+}
+
+\medskip
+\appendix
+
+\section{Magma and GOST2 S-Box Lookup Tables}
+\label{app:tables}
+
+Table~\ref{tab:rawsboxes} reproduces all eight Magma S-boxes (\texttt{id-tc26-gost-28147-param-Z}, RFC 7836 / RFC 8891~\cite{RFC7836,RFC8891}) and both GOST2 / 2-GOST S-boxes~\cite{DDM15} so that every identity in Sections~\ref{sec:structure} and~\ref{sec:invariants} can be verified directly from the manuscript.
+
+\begin{table}[h]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.2pt}
+\begin{tabular}{@{}lrrrrrrrrrrrrrrrr@{}}
+\toprule
+$x$ & 0 & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 & 11 & 12 & 13 & 14 & 15 \\
+\midrule
+Magma $\Pi'_0$ & 12 & 4 & 6 & 2 & 10 & 5 & 11 & 9 & 14 & 8 & 13 & 7 & 0 & 3 & 15 & 1 \\
+Magma $\Pi'_1$ & 6 & 8 & 2 & 3 & 9 & 10 & 5 & 12 & 1 & 14 & 4 & 7 & 11 & 13 & 0 & 15 \\
+Magma $\Pi'_2$ & 11 & 3 & 5 & 8 & 2 & 15 & 10 & 13 & 14 & 1 & 7 & 4 & 12 & 9 & 6 & 0 \\
+Magma $\Pi'_3$ & 12 & 8 & 2 & 1 & 13 & 4 & 15 & 6 & 7 & 0 & 10 & 5 & 3 & 14 & 9 & 11 \\
+Magma $\Pi'_4$ & 7 & 15 & 5 & 10 & 8 & 1 & 6 & 13 & 0 & 9 & 3 & 14 & 11 & 4 & 2 & 12 \\
+Magma $\Pi'_5$ & 5 & 13 & 15 & 6 & 9 & 2 & 12 & 10 & 11 & 7 & 8 & 1 & 4 & 3 & 14 & 0 \\
+Magma $\Pi'_6$ & 8 & 14 & 2 & 5 & 6 & 9 & 1 & 12 & 15 & 4 & 11 & 0 & 13 & 10 & 3 & 7 \\
+Magma $\Pi'_7$ & 1 & 7 & 14 & 13 & 0 & 5 & 8 & 3 & 4 & 15 & 10 & 6 & 9 & 12 & 11 & 2 \\
+\midrule
+$\mathrm{GOST2}_1$ ($\pi_1$) & 6 & 10 & 15 & 4 & 3 & 8 & 5 & 0 & 13 & 14 & 7 & 1 & 2 & 11 & 12 & 9 \\
+$\mathrm{GOST2}_2$ ($\pi_2$) & 14 & 0 & 8 & 1 & 7 & 10 & 5 & 6 & 13 & 2 & 4 & 9 & 3 & 15 & 12 & 11 \\
+\bottomrule
+\end{tabular}
+\caption{Exact lookup tables for Magma ($\Pi'_0, \dots, \Pi'_7$) and GOST2 ($\pi_1, \pi_2$). Direct inspection verifies $\mathrm{GOST2}_1(x) = \Pi'_7((11 - x) \bmod 16)$ and $\mathrm{bit}_3(\Pi'_1(x)) = \mathrm{bit}_3(\Pi'_1(x \oplus 8))$, $\mathrm{bit}_3(\Pi'_4(x)) = \mathrm{bit}_3(\Pi'_4(x \oplus 8))$ for all $x \in \{0, \dots, 15\}$.}
+\label{tab:rawsboxes}
+\end{table}
+
+\clearpage
+\section{16-Class Automorphism Orbits and Bayes Weight Formulas}
+\label{app:orbits}
+
+Table~\ref{tab:orbits} lists the exact automorphism orders $g_i = |\Aut(C_i)|$, class shares $5/(36 g_i)$, and output origin-shift orbit partitions $\mathrm{Orb}_i$ of $\F_2^4$ across all 16 Leander-Poschmann optimal classes~\cite{LP07}, enabling direct hand verification of Theorem~\ref{thm:origin} and every bound in Corollary~\ref{cor:f120}.
+
+\begin{table}[h]
+\centering
+\footnotesize
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Optimal Classes ($C_i$) & Count & $g_i = |\Aut(C_i)|$ & $\#\mathrm{LS}$ & Class Share $5/(36 g_i)$ & Origin-Shift Orbit Partition $\mathrm{Orb}_i$ \\
+\midrule
+\texttt{S9, S10, S14, S15} & 4 & 1 & 3 & $5/36$ & $\{1^{16}\}$ (16 orbits of size 1) \\
+\texttt{S13} & 1 & 1 & 0 & $5/36$ & $\{1^{16}\}$ (16 orbits of size 1) \\
+\texttt{S0, S1, S2, S8} & 4 & 4 & 9 & $5/144$ & $\{4, 4, 4, 4\}$ \\
+\texttt{S4, S6} & 2 & 4 & 0 & $5/144$ & $\{1, 1, 2, 4, 4, 4\}$ \\
+\texttt{S7, S11, S12} & 3 & 5 & 0 & $5/180$ & $\{1, 5, 5, 5\}$ \\
+\texttt{S5} & 1 & 12 & 0 & $5/432$ & $\{1, 3, 12\}$ \\
+\texttt{S3} & 1 & 60 & 0 & $5/2160$ & $\{1, 15\}$ \\
+\bottomrule
+\end{tabular}
+\caption{Exact automorphism orders and output origin-shift orbit partitions $\mathrm{Orb}_i$ under $v \mapsto A^{-1}(v \oplus a)$ for all 16 optimal 4-bit S-box classes. Summing $(5/(36 g_i))^k \sum_{O \in \mathrm{Orb}_i} (|O|/16)^k$ yields $P_{\mathrm{joint}}(8) = 3.611 \times 10^{-15}$ and $P_{\mathrm{joint}}(9) = 3.134 \times 10^{-17}$.}
+\label{tab:orbits}
+\end{table}
+
+\paragraph{Closed-form Bayes weights ($W_{\mathrm{opt}}$ and $W_{\mathrm{13R}}$).} For target output bit $j$ mapped by $\ROL_{11}$ from bit $b$ of nibble $s$ (shift $4s$), let $v(d) = \frac{1}{16}\sum_{k=0}^{15} (-1)^{\mathrm{bit}_b(S_s(k) \oplus S_s((k+d)\bmod 16))}$ for $d \in \{0, \dots, 15\}$. Given ciphertext pair $(L, R), (L', R')$ after 12 rounds, let $a = (L \gg 4s) \bmod 16$, $a' = (L' \gg 4s) \bmod 16$, $d = (a' - a) \bmod 16$, and $\delta = ((L' \bmod 2^{4s}) - (L \bmod 2^{4s})) / 2^{4s} \in (-1, 1)$. Integrating uniform $k_{11}$ gives
+\[
+  W_{\mathrm{opt}}(L, L') =
+  \begin{cases}
+    (1 - \delta)\,v(d) + \delta\,v((d + 1) \bmod 16), & \delta \ge 0,\\
+    (1 + \delta)\,v(d) - \delta\,v((d - 1) \bmod 16), & \delta < 0.
+  \end{cases}
+\]
+For Magma's $\Pi'_4$ bit 30 ($s = 4, b = 3$), $v(d)$ is 8-periodic ($v(0)=v(8)=+1$, $v(1)=v(7)=v(9)=v(15)=-1/2$, else $0$); integrating $W_{\mathrm{opt}}^2$ against $1 - |\delta|$ yields $\mathrm{RMS} = 1/\sqrt{12} \approx 0.288675$ (matching exact 16-bit summation to 9 digits). At 13 rounds, marginalizing the nibble-4 carry gives $w_{\mathrm{lo}}(d) = \frac{2}{3}v(d) + \frac{1}{6}v((d+1) \bmod 8) + \frac{1}{6}v((d-1) \bmod 8)$ ($d \in \{0,\dots,7\}$). With $g_{12}(k_{12}) = (\Pi'_1((L_{13}[7{:}4] + k_{12}[7{:}4]) \bmod 16) \gg 1) \bmod 8$ and $g'_{12}(k_{12}, \Delta c)$ on $L'_{13}[7{:}4] + \Delta c$ ($\Delta c \in \{0, +1, -1\}$), averaging $w_{\mathrm{lo}}(((R'_{13}[18{:}16] \oplus g'_{12}) - (R_{13}[18{:}16] \oplus g_{12})) \bmod 8)$ over $k_{12}[7{:}4]$ fills the $16 \times 16 \times 8 \times 8 \times 3$ table $T_{\mathrm{13R}}$; linearly interpolating $\Delta c = 0$ and $\mathrm{sgn}(\delta_0)$ by $|\delta_0|$ where $\delta_0 = ((L'_{13} \bmod 16) - (L_{13} \bmod 16))/16$ gives $W_{\mathrm{13R}}$ with exact $\mathrm{RMS} = 0.051509$ (conditioning $L_{12}[15]$ via bit 0 of $\Pi'_1$ raises single-nibble RMS to $0.065456$).
+
+\end{document}
